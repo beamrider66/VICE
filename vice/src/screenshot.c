@@ -64,6 +64,8 @@
 static log_t screenshot_log = LOG_DEFAULT;
 static gfxoutputdrv_t *recording_driver;
 static struct video_canvas_s *recording_canvas;
+static const movie_renderer_t *movie_renderer;
+static movie_capture_t *recording;
 
 static int reopen = 0;
 static char *reopen_recording_drivername;
@@ -89,10 +91,21 @@ int screenshot_init(void)
 }
 
 
+/** \brief Register the frontend's movie renderer during video initialization.
+ *
+ * The renderer must remain valid for the lifetime of the frontend.
+ * Frontends without a renderer record the native framebuffer.
+ */
+void screenshot_set_movie_renderer(const movie_renderer_t *renderer)
+{
+    movie_renderer = renderer;
+}
+
 /** \brief  Clean up memory resources used by the module
  */
 void screenshot_shutdown(void)
 {
+    screenshot_stop_recording();
     lib_free(reopen_recording_drivername);
     lib_free(reopen_filename);
     lib_free(autosave_screenshot_format);
@@ -152,54 +165,58 @@ static void screenshot_line_data(screenshot_t *screenshot, uint8_t *data,
 static int screenshot_save_core(screenshot_t *screenshot, gfxoutputdrv_t *drv,
                                 const char *filename)
 {
-    unsigned int i;
+    int result;
 
     screenshot->width = screenshot->max_width & ~3;
     screenshot->height = screenshot->last_displayed_line - screenshot->first_displayed_line + 1;
     screenshot->y_offset = screenshot->first_displayed_line;
-
-    screenshot->color_map = lib_calloc(1, 256);
-
-    for (i = 0; i < screenshot->palette->num_entries; i++) {
-        screenshot->color_map[i] = i;
+    screenshot->recording_pixels = NULL;
+    if (recording != NULL && (drv == NULL || drv->record != NULL)
+            && movie_renderer->render(recording, screenshot) < 0) {
+        log_error(screenshot_log, "Could not render movie frame.");
+        return -1;
     }
 
-    screenshot->convert_line = screenshot_line_data;
+    /* Display frames have already gone through the renderer's color tables. */
+    screenshot->color_map = NULL;
+    screenshot->convert_line = NULL;
+    if (screenshot->recording_pixels == NULL) {
+        unsigned int i;
 
-    if (drv != NULL) {
-        if (drv->save_native != NULL) {
-            /* It's a native screenshot. */
-            if ((drv->save_native)(screenshot, filename) < 0) {
-                log_error(screenshot_log, "Saving failed...");
-                lib_free(screenshot->color_map);
-                return -1;
-            }
-        } else {
-            /* It's a usual screenshot. */
-            if ((drv->save)(screenshot, filename) < 0) {
-                log_error(screenshot_log, "Saving failed...");
-                lib_free(screenshot->color_map);
-                return -1;
-            }
+        screenshot->color_map = lib_calloc(1, 256);
+        for (i = 0; i < screenshot->palette->num_entries; i++) {
+            screenshot->color_map[i] = i;
         }
+        screenshot->convert_line = screenshot_line_data;
+    }
+
+    if (drv == NULL) {
+        result = recording_driver->record(screenshot);
+    } else if (drv->save_native != NULL) {
+        result = drv->save_native(screenshot, filename);
     } else {
-        /* We're recording a movie */
-        if (vsync_get_warp_mode() == 0) {
-            /* skip recording when warpmode is active, this doesn't really work -
-               and unless we significantly change what warpmode does can not work */
-            if ((recording_driver->record)(screenshot) < 0) {
-                log_error(screenshot_log, "Recording failed...");
-                lib_free(screenshot->color_map);
-                return -1;
-            }
-        }
+        result = drv->save(screenshot, filename);
     }
 
     lib_free(screenshot->color_map);
+    if (result < 0) {
+        log_error(screenshot_log, "%s failed.", drv == NULL ? "Recording" : "Saving");
+        return -1;
+    }
     return 0;
 }
 
 /*-----------------------------------------------------------------------*/
+
+static void clear_recording(void)
+{
+    if (recording != NULL) {
+        movie_renderer->close(recording);
+        recording = NULL;
+    }
+    recording_driver = NULL;
+    recording_canvas = NULL;
+}
 
 int screenshot_save(const char *drvname, const char *filename,
                     struct video_canvas_s *canvas)
@@ -214,7 +231,7 @@ int screenshot_save(const char *drvname, const char *filename,
         return -1;
     }
 
-    if (recording_driver == drv) {
+    if (recording_driver != NULL && drv->record != NULL) {
         ui_error("Sorry. Multiple recording is not supported.");
         return -1;
     }
@@ -227,17 +244,19 @@ int screenshot_save(const char *drvname, const char *filename,
     if (drv->record != NULL) {
         recording_driver = drv;
         recording_canvas = canvas;
+        if (movie_renderer != NULL) {
+            recording = movie_renderer->open(canvas);
+        }
 
-        reopen_recording_drivername = lib_strdup(drvname);
+        util_string_set(&reopen_recording_drivername, drvname);
         reopen_recording_canvas = canvas;
-        reopen_filename = lib_strdup(filename);
+        util_string_set(&reopen_filename, filename);
     }
 
     result = screenshot_save_core(&screenshot, drv, filename);
     DBG(("screenshot_save_core result:%d", result));
-    if (result < 0) {
-        recording_driver = NULL;
-        recording_canvas = NULL;
+    if (result < 0 && drv->record != NULL) {
+        clear_recording();
     }
 
     return result;
@@ -266,7 +285,8 @@ int screenshot_record(void)
     screenshot_t screenshot;
     int result;
 
-    if (recording_driver == NULL) {
+    /* Do not render or encode frames during warp mode. */
+    if (recording_driver == NULL || vsync_get_warp_mode() != 0) {
         return 0;
     }
 
@@ -301,8 +321,7 @@ void screenshot_stop_recording(void)
         recording_driver->close(NULL);
     }
 
-    recording_driver = NULL;
-    recording_canvas = NULL;
+    clear_recording();
 }
 
 int screenshot_is_recording(void)

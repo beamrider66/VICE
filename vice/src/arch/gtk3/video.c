@@ -40,6 +40,7 @@
 #include "machine.h"
 #include "palette.h"
 #include "raster.h"
+#include "recording.h"
 #include "resources.h"
 #include "ui.h"
 #include "videoarch.h"
@@ -407,6 +408,7 @@ int video_init(void)
     if (gtk3video_log == LOG_DEFAULT) {
         gtk3video_log = log_open("Gtk3Video");
     }
+    gtk3_recording_init();
     return 0;
 }
 

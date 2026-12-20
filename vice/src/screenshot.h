@@ -55,6 +55,10 @@ typedef struct screenshot_s {
     uint8_t *draw_buffer;
     unsigned int draw_buffer_line_size;
 
+    /** \brief Optional display-sized RGBX movie frame, four bytes per pixel.
+     *  Valid only for the current call to the recording driver. */
+    const uint8_t *recording_pixels;
+
     /* Screen size we actually want to save.  */
     unsigned int width;
     unsigned int height;
@@ -129,6 +133,19 @@ typedef struct screenshot_s {
     uint8_t *color_ram_ptr;
 } screenshot_t;
 
+/** \brief Frontend-specific movie capture state. */
+typedef struct movie_capture_s movie_capture_t;
+
+/** \brief Optional frontend renderer for recording the displayed picture. */
+typedef struct movie_renderer_s {
+    /** Return NULL to record the native framebuffer. */
+    movie_capture_t *(*open)(struct video_canvas_s *canvas);
+    /** Set the frame dimensions and recording_pixels, or return -1 on error. */
+    int (*render)(movie_capture_t *capture, screenshot_t *screenshot);
+    /** Release the buffers owned by this recording. */
+    void (*close)(movie_capture_t *capture);
+} movie_renderer_t;
+
 #define SCREENSHOT_MODE_PALETTE 0
 #define SCREENSHOT_MODE_RGB32   1
 #define SCREENSHOT_MODE_RGB24   2
@@ -136,6 +153,7 @@ typedef struct screenshot_s {
 /* Functions called by external emulator code.  */
 int screenshot_init(void);
 void screenshot_shutdown(void);
+void screenshot_set_movie_renderer(const movie_renderer_t *renderer);
 int screenshot_save(const char *drvname, const char *filename, struct video_canvas_s *canvas);
 int screenshot_record(void);
 void screenshot_stop_recording(void);

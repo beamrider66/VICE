@@ -71,8 +71,6 @@
 
 #define PALETTE_SIZE    (PALETTE_NUM_COLORS * (PALETTE_COLORS_BPP / 8))
 
-#define VIDEO_BPP           8
-
 #define MAX_AUDIO_BUFFER_SIZE   (((44800 * 2) / 50) * 2)
 
 /* each KEYFRAME_INTERVAL frame will be key one */
@@ -387,7 +385,7 @@ static soundmovie_funcs_t zmbvdrv_soundmovie_funcs = {
 /*-----------------------*/
 /* video stream encoding */
 /*-----------------------*/
-static int zmbvdrv_fill_rgb_image(screenshot_t *screenshot)
+static void zmbvdrv_fill_indexed_image(screenshot_t *screenshot)
 {
     int x, y;
     int dx, dy;
@@ -395,39 +393,39 @@ static int zmbvdrv_fill_rgb_image(screenshot_t *screenshot)
     int x_dim = screenshot->width;
     int y_dim = screenshot->height;
 
-    if ((video_width == 0) || (video_height == 0)) {
-        return 0;
-    }
-
     /* center the screenshot in the video */
     dx = (video_width - x_dim) / 2;
     dy = (video_height - y_dim) / 2;
     bufferoffset = screenshot->x_offset + (dx < 0 ? -dx : 0)
         + (screenshot->y_offset + (dy < 0 ? -dy : 0)) * screenshot->draw_buffer_line_size;
 
-    for (x = 0; x < PALETTE_NUM_COLORS; x++) {
+    memset(cur_pal, 0, sizeof(cur_pal));
+    for (x = 0; x < PALETTE_NUM_COLORS && x < screenshot->palette->num_entries; x++) {
         cur_pal[(x * (PALETTE_COLORS_BPP / 8)) + 0] = screenshot->palette->entries[x].red;
         cur_pal[(x * (PALETTE_COLORS_BPP / 8)) + 1] = screenshot->palette->entries[x].green;
         cur_pal[(x * (PALETTE_COLORS_BPP / 8)) + 2] = screenshot->palette->entries[x].blue;
     }
 
-    LOGFRAMES(("zmbvdrv_fill_rgb_image video_width/height: %dx%d", video_width, video_height));
     for (y = 0; y < video_height; y++) {
         for (x = 0; x < video_width; x++) {
             cur_screen[(y * video_width) + x] = screenshot->draw_buffer[bufferoffset + x];
         }
         bufferoffset += screenshot->draw_buffer_line_size;
     }
-    LOGFRAMES(("zmbvdrv_fill_rgb_image done"));
-
-    return 0;
 }
 
-static uint8_t *zmbvdrv_alloc_picture(int width, int height)
+/* The display filters produce colors outside the machine palette. ZMBV's
+   true-color mode accepts BGRX, so only one converted row is needed. */
+static void zmbvdrv_convert_row(uint8_t *dest, const uint8_t *src, int width)
 {
-    /* the pixel format is always 8bpp, with a 256 entries, 24bit, palette */
-    LOG(("zmbvdrv_alloc_picture width:%d height:%d", width, height));
-    return lib_malloc(width * height);
+    int x;
+
+    for (x = 0; x < width; x++, src += 4, dest += 4) {
+        dest[0] = src[2];
+        dest[1] = src[1];
+        dest[2] = src[0];
+        dest[3] = 0;
+    }
 }
 
 /* called by zmbvdrv_init_file() */
@@ -436,8 +434,7 @@ static int zmbvdrv_open_video(int width, int height)
     LOG(("zmbvdrv_open_video width:%d height:%d", width, height));
     /* MOVE? open the codec */
     video_is_open = 1;
-    /* FIXME: allocate the encoded raw picture */
-    cur_screen = zmbvdrv_alloc_picture(width, height);
+    cur_screen = lib_malloc((size_t)width * (fmt == ZMBV_FORMAT_32BPP ? 4 : height));
     if (cur_screen == NULL) {
         return -1;
     }
@@ -539,7 +536,7 @@ static int zmbvdrv_save(screenshot_t *screenshot, const char *filename)
         LOG(("FATAL: can't create codec!"));
         return -1;
     }
-    fmt = zmbv_bpp_to_format(VIDEO_BPP);
+    fmt = screenshot->recording_pixels != NULL ? ZMBV_FORMAT_32BPP : ZMBV_FORMAT_8BPP;
     work_buffer_size = zmbv_work_buffer_size(video_width, video_height, fmt);
     video_work_buffer = malloc(work_buffer_size);
     if (video_work_buffer == NULL) {
@@ -617,7 +614,13 @@ static int zmbvdrv_record(screenshot_t *screenshot)
         }
     }
 
-    zmbvdrv_fill_rgb_image(screenshot);
+    /* The sound device initializes the frame buffer asynchronously. */
+    if (!file_init_done || cur_screen == NULL) {
+        return 0;
+    }
+    if (fmt == ZMBV_FORMAT_8BPP) {
+        zmbvdrv_fill_indexed_image(screenshot);
+    }
 
     flags = ((frameno % KEYFRAME_INTERVAL == 0) ? ZMBV_PREP_FLAG_KEYFRAME : ZMBV_PREP_FLAG_NONE);
 
@@ -631,7 +634,14 @@ static int zmbvdrv_record(screenshot_t *screenshot)
         goto quit;
     }
     for (int y = 0; y < video_height; ++y) {
-        if (zmbv_encode_line(zcodec, cur_screen+(y*video_width)) < 0) {
+        const uint8_t *row;
+        if (fmt == ZMBV_FORMAT_32BPP) {
+            zmbvdrv_convert_row(cur_screen, screenshot->recording_pixels + (size_t)y * video_width * 4, video_width);
+            row = cur_screen;
+        } else {
+            row = cur_screen + y * video_width;
+        }
+        if (zmbv_encode_line(zcodec, row) < 0) {
             LOG(("FATAL: can't encode line #%d for screen #%d", y, frameno));
             goto quit;
         }

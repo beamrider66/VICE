@@ -20626,7 +20626,18 @@ in the other modules.
 @node Media images
 @chapter Media images
 
-@c FIXME: add some info on making screenshots, wav- and avi recordings
+In the GTK3 interface, set the window size and aspect ratio before starting
+a video recording.  VICE records the displayed picture, including the emulated
+border and any CRT filtering.  Menus, status bars and unused space around the
+picture are excluded.  The video keeps its initial dimensions if you resize
+the window.  Stop and restart recording to use the new size.
+
+ZMBV records the scaled picture losslessly in an AVI file and does not
+require FFmpeg.  The FFmpeg driver rounds each dimension down to an even
+number for codec compatibility.  Still screenshots and recordings made
+without a display window keep their native sizing.
+
+@c FIXME: add some info on making screenshots and wav recordings
 
 @c @node FIXME
 @section Media images resources

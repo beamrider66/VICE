@@ -1098,8 +1098,22 @@ static int video_fill_rgb_image(screenshot_t *screenshot, VIDEOFrame *pic)
     int x_dim = screenshot->width;
     int y_dim = screenshot->height;
     int pix = 0;
-    /* center the screenshot in the video */
+
     pic->linesize = video_width * INPUT_VIDEO_BPP;
+    if (screenshot->recording_pixels != NULL) {
+        for (y = 0; y < video_height; y++) {
+            const uint8_t *src = screenshot->recording_pixels + (size_t)y * x_dim * 4;
+            uint8_t *dst = pic->data + (size_t)y * pic->linesize;
+            for (x = 0; x < video_width; x++, src += 4, dst += INPUT_VIDEO_BPP) {
+                dst[0] = src[0];
+                dst[1] = src[1];
+                dst[2] = src[2];
+            }
+        }
+        return 0;
+    }
+
+    /* center the screenshot in the video */
     dx = (video_width - x_dim) / 2;
     dy = (video_height - y_dim) / 2;
     bufferoffset = screenshot->x_offset + (dx < 0 ? -dx : 0)
@@ -1178,14 +1192,15 @@ static void ffmpegexedrv_close_video(void)
 /* called by ffmpegexedrv_save */
 static void ffmpegexedrv_init_video(screenshot_t *screenshot)
 {
+    /* Display-sized recordings need only even dimensions for chroma
+       subsampling. Retain the original alignment for native frames. */
+    unsigned int mask = screenshot->recording_pixels != NULL ? ~1u : ~0xfu;
+
     DBG(("ffmpegexedrv_init_video"));
     video_init_done = 1;
 
-    /* resolution should be a multiple of 16 */
-    /* video_fill_rgb_image only implements cutting so */
-    /* adding black border was removed */
-    video_width = screenshot->width & ~0xf;
-    video_height = screenshot->height & ~0xf;
+    video_width = screenshot->width & mask;
+    video_height = screenshot->height & mask;
     /* frames per second */
     log_resource_values(__FUNCTION__);
 
